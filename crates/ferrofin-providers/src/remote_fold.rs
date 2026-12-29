@@ -271,6 +271,10 @@ pub fn dynamic_answer(row: &BaseItemEntity, result: DynamicMetadataResult) -> Re
     let list = |values: &[String]| (!values.is_empty()).then(|| values.join("|"));
     let mut answer = RemoteAnswer::for_row(row, None);
     let item = &mut answer.item;
+    item.name = result
+        .title
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && !s.contains(char::is_control));
     item.overview = text(result.overview);
     item.production_year = result.production_year.map(i64::from);
     // The fresh item's `CommunityRating` setter runs `FiniteOrNull`.

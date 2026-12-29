@@ -55,7 +55,7 @@ use tracing::{debug, warn};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store, StoreLimitsBuilder};
 
-use crate::bindings::{HostState, Plugin};
+use crate::bindings::{HostState, MetadataOffer, Plugin};
 
 /// Consecutive guest-call failures after which a plugin is declared dead
 /// until restart. Mirrors the HLS transcode breaker's `RESTART_FAILURE_LIMIT`
@@ -299,9 +299,7 @@ pub enum Command {
         /// Fresh configuration JSON to snapshot before the call.
         config: String,
         /// Receives the guest's offer (or its error text).
-        reply: tokio::sync::oneshot::Sender<
-            Result<Option<crate::bindings::types::MetadataResult>, String>,
-        >,
+        reply: tokio::sync::oneshot::Sender<Result<Option<MetadataOffer>, String>>,
     },
 }
 
@@ -364,6 +362,7 @@ impl InstanceSpec {
     /// missing/mismatched import or export.
     pub fn instantiate(&self, config_json: String) -> wasmtime::Result<(Store<HostState>, Plugin)> {
         let state = HostState {
+            title_lookup: None,
             plugin_name: self.plugin_name.clone(),
             plugin_id: self.plugin_id.clone(),
             config_json,
@@ -395,7 +394,14 @@ impl InstanceSpec {
         // Instantiation itself runs guest code (start sections, allocators),
         // so it gets a deadline too. Loading's identity calls share it.
         self.arm_deadline(&mut store);
-        let plugin = Plugin::instantiate(&mut store, &self.component, &self.linker)?;
+        let instance = self.linker.instantiate(&mut store, &self.component)?;
+        let plugin = Plugin::new(&mut store, &instance)?;
+        // A missing extension is normal. Reject a malformed signature at load
+        // time instead of silently making a second network call on failure.
+        store.data_mut().title_lookup = instance
+            .get_func(&mut store, "metadata-lookup-with-title")
+            .map(|func| func.typed(&store))
+            .transpose()?;
         Ok((store, plugin))
     }
 
@@ -634,7 +640,7 @@ impl RuntimeHandle {
         item: crate::bindings::types::ItemSummary,
         provider_ids: Vec<(String, String)>,
         config: String,
-    ) -> Result<Option<crate::bindings::types::MetadataResult>, String> {
+    ) -> Result<Option<MetadataOffer>, String> {
         let (reply, rx) = tokio::sync::oneshot::channel();
         let command = Command::MetadataLookup {
             item,
@@ -819,7 +825,16 @@ fn run_loop(
             } => {
                 store.data_mut().config_json = config;
                 spec.arm_deadline(store);
-                match instance.call_metadata_lookup(&mut *store, &item, &provider_ids) {
+                let result = if let Some(lookup) = store.data().title_lookup {
+                    lookup
+                        .call(&mut *store, (item, provider_ids))
+                        .map(|(result,)| result)
+                } else {
+                    instance
+                        .call_metadata_lookup(&mut *store, &item, &provider_ids)
+                        .map(|result| result.map(|offer| offer.map(|metadata| (metadata, None))))
+                };
+                match result {
                     // An orderly guest err(string) leaves the instance healthy.
                     Ok(outcome) => {
                         let _ = reply.send(outcome);

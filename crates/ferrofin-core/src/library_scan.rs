@@ -43854,6 +43854,33 @@ mod tests {
     /// OMDb answer (`ResultLanguage = "en"`) supplied only as fallbacks,
     /// though it runs after OMDb; in an English library OMDb's stand.
     #[test]
+    fn plugin_titles_obey_metadata_rank_and_ignore_blank_or_invalid_values() {
+        use ferrofin_traits::providers::DynamicMetadataResult;
+        let row = BaseItemEntity {
+            type_: "MediaBrowser.Controller.Entities.Movies.Movie".into(),
+            ..Default::default()
+        };
+        let offer = |s: &str| {
+            ferrofin_providers::remote_fold::dynamic_answer(
+                &row,
+                DynamicMetadataResult {
+                    title: Some(s.to_owned()),
+                    ..Default::default()
+                },
+            )
+        };
+        for (initial, expected) in [(None, "中文标题"), (Some("Local"), "Local")] {
+            let mut temp = super::RemoteAnswer::for_row(&row, None).item;
+            temp.name = initial.map(str::to_owned);
+            let mut fold = super::RemoteFold::new(&[], "zh");
+            for title in ["  ", "bad\0value", " 中文标题 ", "Later"] {
+                fold.take(&mut temp, offer(title));
+            }
+            assert_eq!(temp.name.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn a_plugin_answer_counts_as_one_in_the_preferred_language() {
         use ferrofin_traits::providers::DynamicMetadataResult;
         let row = BaseItemEntity {
@@ -44336,6 +44363,7 @@ mod tests {
                     tags: Vec::new(),
                     official_rating: None,
                     end_date: None,
+                    title: Some("Provider title".to_owned()),
                     overview: Some("From the dynamic provider".to_owned()),
                     production_year: Some(1980), // must NOT overwrite the NFO's 2020
                     community_rating: Some(6.5),

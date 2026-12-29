@@ -395,6 +395,15 @@ provider keys are built in; operator keys are optional overrides.
 The tiered matrix with verification depth per area is
 **[`docs/FEATURES.md`](docs/FEATURES.md)**.
 
+## Plugin titles in this fork
+
+[Bangumi](https://github.com/finalpi/ferrofin-plugin-bangumi) and
+[MetaShark](https://github.com/finalpi/ferrofin-plugin-metashark) can offer Chinese
+display titles from version 0.2.0. Enable the provider in the library, put it at
+the desired rank and refresh the item. The title follows the same local metadata,
+refresh and lock rules as built-in providers. A provider can opt in through the
+[title extension](docs/EXTENSIONS.md#optional-display-titles).
+
 ## HLS remux alignment in this fork
 
 On FFmpeg 6 and later, eligible on-demand video copies use the playlist's indexed keyframes

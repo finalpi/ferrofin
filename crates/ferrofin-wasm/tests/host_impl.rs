@@ -15,6 +15,7 @@ use common::{EnabledStub, OneMovieLibrary, RecordingSegments, one_shot_http};
 
 fn state(collaborators: Arc<std::sync::OnceLock<Collaborators>>) -> HostState {
     HostState {
+        title_lookup: None,
         plugin_name: "host-impl-test".to_owned(),
         plugin_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeff99".to_owned(),
         config_json: r#"{"k":"v"}"#.to_owned(),

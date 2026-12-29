@@ -29,6 +29,15 @@ pub use generated::Plugin;
 pub use generated::ferrofin::plugin::host;
 pub use generated::ferrofin::plugin::types;
 
+/// A single provider response, optionally carrying a display name.
+pub type MetadataOffer = (types::MetadataResult, Option<String>);
+
+/// Extra export of the titled-plugin world. The base 0.5.0 world stays valid.
+pub type TitleLookup = wasmtime::component::TypedFunc<
+    (types::ItemSummary, Vec<(String, String)>),
+    (Result<Option<MetadataOffer>, String>,),
+>;
+
 /// The per-plugin data behind each `Store<HostState>`: the identity used to
 /// tag log lines, the latest configuration snapshot, the resource limits
 /// wasmtime enforces on the guest's linear memory, and a **locked-down**
@@ -40,6 +49,8 @@ pub use generated::ferrofin::plugin::types;
 /// capability (⇒ no network), no environment, no CLI args, null stdio. The
 /// only real capabilities remain the `ferrofin:plugin/host` functions.
 pub struct HostState {
+    /// Resolved on every instantiation because function handles belong to one store.
+    pub title_lookup: Option<TitleLookup>,
     /// The plugin's display name, prefixed onto every guest log line.
     pub plugin_name: String,
     /// The plugin's stable id, tagged onto every guest log line.

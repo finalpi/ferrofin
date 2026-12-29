@@ -854,6 +854,22 @@ Two things to know:
   takes effect live for tasks, providers, analysis and the plugin's **web transforms**,
   and keeps the plugin installed and inert.
 
+## Optional display titles
+
+This fork accepts the optional `titled-plugin` world in
+[`titled-plugin.wit`](../crates/ferrofin-wasm/wit/titled-plugin.wit).
+It includes the base `ferrofin:plugin@0.5.0` world and exports
+`metadata-lookup-with-title`. Return the ordinary metadata and an optional
+display title together. The host calls one lookup per item, preferring the
+extended export when available. Existing components keep their base lookup.
+Hosts that only know the base world can consume the same component through
+`metadata-lookup`.
+
+The host trims whitespace and ignores blank titles or titles containing control
+characters. The scanner merges the result into Name at the configured provider
+rank. Local metadata and Name locks apply. OriginalTitle and file paths are
+independent. The item summary now includes the known production year for matching.
+
 ## Community plugins
 
 WASM plugins that other people publish. Ferrofin has not reviewed them and does not vouch

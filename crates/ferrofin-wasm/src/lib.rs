@@ -1607,7 +1607,7 @@ fn scan_wire_item(
         premiere_date: None,
         date_created: None,
         community_rating: None,
-        production_year: None,
+        production_year: item.production_year,
         is_folder: false,
         played: None,
         is_favorite: None,
@@ -1663,8 +1663,9 @@ impl ferrofin_traits::providers::DynamicMetadataProvider for WasmMetadataProvide
             .await
             .map_err(ServiceError::backend)?;
 
-        Ok(
-            offer.map(|m| ferrofin_traits::providers::DynamicMetadataResult {
+        Ok(offer.map(
+            |(m, title)| ferrofin_traits::providers::DynamicMetadataResult {
+                title,
                 tagline: m.tagline,
                 studios: m.studios,
                 tags: m.tags,
@@ -1675,8 +1676,8 @@ impl ferrofin_traits::providers::DynamicMetadataProvider for WasmMetadataProvide
                 community_rating: m.community_rating,
                 genres: m.genres,
                 provider_ids: m.provider_ids,
-            }),
-        )
+            },
+        ))
     }
 
     async fn images(

@@ -590,6 +590,8 @@ pub struct DynamicMetadataLookup {
 /// merged onto the stored item by the refresh mode, as every provider's is.
 #[derive(Debug, Clone, Default)]
 pub struct DynamicMetadataResult {
+    /// Display title offered at this provider's configured rank.
+    pub title: Option<String>,
     /// Plot/description text.
     pub overview: Option<String>,
     /// Release year.
