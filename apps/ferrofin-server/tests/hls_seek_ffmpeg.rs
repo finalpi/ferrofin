@@ -416,3 +416,84 @@ async fn a_seek_restarted_fmp4_segment_keeps_the_continuous_jobs_timestamps() {
     );
     assert!((video - 18.0).abs() < 0.01, "on the movie's clock: {video}");
 }
+
+/// A 7 s first cut followed by a 12 s cut. Restarting the HLS muxer at
+/// 7 s would aim for 13 s and serve the 14 s keyframe under the 12 s URL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires ffmpeg 6+ with libx264 and ffprobe"]
+async fn a_remux_restart_uses_the_playlists_irregular_keyframes() {
+    let Some((ffmpeg, ffprobe)) = tools() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let movies = root.join("media/movies");
+    let folder = movies.join("Movie (2020)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=24:d=30",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=30"])
+        .args([
+            "-c:v", "libx264", "-preset", "veryfast", "-g", "300", "-bf", "0",
+        ])
+        .args([
+            "-sc_threshold",
+            "0",
+            "-force_key_frames",
+            "0,7,12,14,20,24,29",
+            "-c:a",
+            "aac",
+        ])
+        .arg(folder.join("Movie (2020).mkv"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let (_server, api, item, source) = serve_movies(root, &movies, &ffmpeg, &ffprobe).await;
+    let query = format!(
+        "mediaSourceId={source}&videoCodec=h264&audioCodec=aac&allowAudioStreamCopy=false&segmentContainer=mp4&playSessionId=irregular"
+    );
+    let playlist = api
+        .send(
+            reqwest::Method::GET,
+            &format!("/Videos/{item}/main.m3u8?{query}"),
+            None,
+        )
+        .await;
+    let playlist = String::from_utf8(playlist).unwrap();
+    let urls: Vec<_> = playlist
+        .lines()
+        .filter(|line| line.starts_with("hls1/"))
+        .collect();
+    let ticks = |line: &str| {
+        line.split("runtimeTicks=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let start = ticks(urls[1]);
+    assert!(start.abs_diff(70_000_000) < 500_000, "{playlist}");
+    let init = api.send(reqwest::Method::GET,
+        &format!("/Videos/{item}/hls1/main/-1.mp4?{query}&startTimeTicks={start}&runtimeTicks=0&actualSegmentLengthTicks=0"), None).await;
+    for url in &urls[1..=3] {
+        let fragment = api
+            .send(reqwest::Method::GET, &format!("/Videos/{item}/{url}"), None)
+            .await;
+        let file = root.join("check.mp4");
+        std::fs::write(&file, [init.as_slice(), fragment.as_slice()].concat()).unwrap();
+        let (video, audio) = first_times(&ffprobe, &file);
+        let expected = Duration::from_nanos(ticks(url) * 100).as_secs_f64();
+        assert!((video.unwrap() - expected).abs() < 0.05, "{url}: {video:?}");
+        assert!((audio.unwrap() - expected).abs() < 0.15, "{url}: {audio:?}");
+    }
+}

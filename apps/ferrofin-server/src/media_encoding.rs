@@ -87,7 +87,7 @@ pub struct MediaEncodingExtras {
 
 /// The playlist generator's encoding options: the live configuration, as
 /// upstream reads `GetEncodingOptions()` on every playlist request.
-struct GeneratorEncodingOptions {
+pub(crate) struct GeneratorEncodingOptions {
     config: Arc<dyn ServerConfigurationManager>,
     reader: EncodingOptionsReader,
 }
@@ -364,6 +364,7 @@ pub fn build_media_encoding(
         Arc::clone(&paths),
         Arc::clone(&subtitles),
     )
+    .with_playlist_generator(Arc::clone(&generator))
     .with_attachments(Arc::clone(&attachments), path_manager)
     .with_input_analysis(extras.input_analysis);
     let planner = match library {

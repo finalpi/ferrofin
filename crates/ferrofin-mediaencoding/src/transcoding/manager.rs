@@ -575,7 +575,7 @@ impl RunningJob {
 fn hls_start_number(arguments: &[String]) -> i32 {
     arguments
         .windows(2)
-        .find(|pair| pair[0] == "-start_number")
+        .find(|pair| matches!(pair[0].as_str(), "-start_number" | "-segment_start_number"))
         .and_then(|pair| pair[1].parse().ok())
         .unwrap_or(0)
 }

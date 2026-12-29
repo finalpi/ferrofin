@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ferrofin_core::FerrofinServerApplicationPaths;
-use ferrofin_hls::{PlaylistKind, StreamStatePlanner, TranscodePlan};
+use ferrofin_hls::{DynamicHlsPlaylistGenerator, PlaylistKind, StreamStatePlanner, TranscodePlan};
 use ferrofin_mediaencoding::disc;
 use ferrofin_mediaencoding::encoder::media_encoder::InputAnalysis;
 use ferrofin_mediaencoding::encoder::{FfmpegVersion, split_args};
@@ -68,6 +68,10 @@ use ferrofin_traits::system::{PathManager, ServerApplicationPaths};
 use ferrofin_util::ticks::TICKS_PER_SECOND;
 
 use crate::encoding_options::EncodingOptionsReader;
+use crate::media_encoding::GeneratorEncodingOptions;
+
+mod keyframe_remux;
+use keyframe_remux::RemuxCuts;
 
 /// The HLS segment length, in seconds, of a re-encoded video (and of a copied
 /// live stream) when the request declares no `SegmentLength`
@@ -192,6 +196,7 @@ pub struct FerrofinStreamStatePlanner {
     /// The running transcode jobs, whose source a request naming one's play
     /// session reads. `None` (unit tests) looks up no job.
     jobs: Option<Arc<dyn TranscodeManager>>,
+    playlist_generator: Option<Arc<DynamicHlsPlaylistGenerator<GeneratorEncodingOptions>>>,
 }
 
 impl FerrofinStreamStatePlanner {
@@ -231,7 +236,16 @@ impl FerrofinStreamStatePlanner {
             attachments: None,
             input_analysis: InputAnalysis::default(),
             jobs: None,
+            playlist_generator: None,
         }
+    }
+
+    pub(crate) fn with_playlist_generator(
+        mut self,
+        generator: Arc<DynamicHlsPlaylistGenerator<GeneratorEncodingOptions>>,
+    ) -> Self {
+        self.playlist_generator = Some(generator);
+        self
     }
 
     /// Wires the running transcode jobs, so a request naming a job's play
@@ -1480,6 +1494,35 @@ impl StreamStatePlanner for FerrofinStreamStatePlanner {
                 .trimmed_sidecar_copy(&state, &playlist_path, start)
                 .await;
         }
+        let indexed = if starts_ffmpeg
+            && kind == PlaylistKind::Vod
+            && is_remuxing_video
+            && state.video_stream.is_some()
+            && concat_path.is_none()
+            && probed_caps.ffmpeg_at_least(FfmpegVersion::new(6, 0))
+            && let (Some(generator), Some(index)) = (&self.playlist_generator, segment_id)
+            && let Some(source) = request
+                .media_source_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            && RemuxCuts::compatible(&state, &segment_container)
+            && let Some((first, starts)) = generator
+                .remux_boundaries(
+                    source,
+                    &media_path,
+                    segment_length_secs.saturating_mul(MS_PER_SECOND),
+                )
+                .await
+        {
+            RemuxCuts::from_playlist(
+                first,
+                &starts,
+                index,
+                state.base_request.start_time_ticks.unwrap_or(0),
+            )
+        } else {
+            None
+        };
         let (arguments, ffmpeg_env) = self.build_arguments(
             &state,
             &media_path,
@@ -1490,6 +1533,7 @@ impl StreamStatePlanner for FerrofinStreamStatePlanner {
             &burned_text,
             kind,
             &probed_caps,
+            indexed.as_ref(),
         );
 
         // ---- (5) RETURN the TranscodePlan -----------------------------------
@@ -1775,6 +1819,7 @@ impl FerrofinStreamStatePlanner {
         burned_text: &BurnedTextSubtitle,
         kind: PlaylistKind,
         probed_caps: &FfmpegCapabilities,
+        indexed: Option<&RemuxCuts>,
     ) -> (Vec<String>, Vec<(String, String)>) {
         let mut args: Vec<String> = Vec::new();
         let is_event_playlist = kind == PlaylistKind::Event;
@@ -1798,7 +1843,10 @@ impl FerrofinStreamStatePlanner {
         };
         // Seek to the segment start (`GetFastSeekCommandLineParameter`): the
         // playlist time its URL carries.
-        let input_seek_ticks = fast_seek_ticks(state, remux_seek_offset);
+        let input_seek_ticks = match indexed {
+            Some(_) => state.base_request.start_time_ticks.filter(|&t| t > 0),
+            None => fast_seek_ticks(state, remux_seek_offset),
+        };
         // Everything the ported hardware matrix reads about the job.
         let caps = probed_caps;
         let requested = hw::decoder::RequestedSize {
@@ -2026,7 +2074,12 @@ impl FerrofinStreamStatePlanner {
                 .input_container
                 .as_deref()
                 .is_some_and(|c| c.eq_ignore_ascii_case("wtv"));
-            if copying_video && state.video_stream.is_some() && !progressive && !wtv {
+            if indexed.is_none()
+                && copying_video
+                && state.video_stream.is_some()
+                && !progressive
+                && !wtv
+            {
                 args.push("-noaccurate_seek".to_owned());
             }
         }
@@ -2671,6 +2724,10 @@ impl FerrofinStreamStatePlanner {
         // applies to both copied and encoded streams, including audio-only HLS.
         push_split(&mut args, "-max_muxing_queue_size");
         args.push(options.max_muxing_queue_size.max(128).to_string());
+        if let Some(cuts) = indexed {
+            cuts.append_args(&mut args, &dir, &stem, ext, segment_seek_ticks);
+            return (args, hwaccel_input.env);
+        }
         push_split(&mut args, "-f hls -max_delay 5000000");
         push_split(&mut args, "-hls_time");
         args.push(state.segment_length_secs.to_string());

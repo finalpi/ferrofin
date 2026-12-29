@@ -16,12 +16,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 use super::ffmpeg_log::{StderrPump, shown_arguments};
 use super::progress::FfmpegProgress;
 use super::segment_transcoder::{SegmentTranscoder, SpawnRequest, TranscodeChild};
+
+/// Only the indexed segment muxer writes a flat completion list on stdout.
+/// Derive both paths from the server's output pattern, never from child output.
+async fn publish_segments(
+    stdout: tokio::process::ChildStdout,
+    pattern: String,
+    mut index: i32,
+) -> std::io::Result<()> {
+    let mut lines = BufReader::new(stdout).lines();
+    while let Some(line) = lines.next_line().await? {
+        let tmp = std::path::PathBuf::from(pattern.replace("%d", &index.to_string()));
+        if tmp.file_name().and_then(|s| s.to_str()) != Some(line.as_str()) {
+            return Err(std::io::Error::other("unexpected ffmpeg segment name"));
+        }
+        tokio::fs::rename(&tmp, tmp.with_extension("")).await?;
+        index += 1;
+    }
+    Ok(())
+}
 
 /// The production [`SegmentTranscoder`]: spawns ffmpeg with `tokio::process`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,10 +58,33 @@ impl TokioSegmentTranscoder {
 impl SegmentTranscoder for TokioSegmentTranscoder {
     async fn start_transcode(&self, req: &SpawnRequest) -> Result<Box<dyn TranscodeChild>, String> {
         let mut command = tokio::process::Command::new(&req.program);
+        let publisher = match req.arguments.as_slice() {
+            [.., flag, pipe, pattern]
+                if flag == "-segment_list"
+                    && pipe == "pipe:1"
+                    && std::path::Path::new(pattern)
+                        .extension()
+                        .is_some_and(|ext| ext == "tmp")
+                    && pattern.contains("%d.") =>
+            {
+                let index = req
+                    .arguments
+                    .windows(2)
+                    .find(|pair| pair[0] == "-segment_start_number")
+                    .and_then(|pair| pair[1].parse::<i32>().ok())
+                    .ok_or("missing segment start number")?;
+                Some((pattern.clone(), index))
+            }
+            _ => None,
+        };
         command
             .args(&req.arguments)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(if publisher.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(dir) = &req.working_dir {
@@ -69,6 +111,14 @@ impl SegmentTranscoder for TokioSegmentTranscoder {
         );
         let _ = log.write_all(header.as_bytes()).await;
 
+        let publisher = publisher.map(|(pattern, index)| {
+            let stdout = child.stdout.take().expect("piped segment list");
+            tokio::spawn(async move {
+                if let Err(error) = publish_segments(stdout, pattern, index).await {
+                    tracing::error!(%error, "cannot publish completed remux segments");
+                }
+            })
+        });
         let stderr = child.stderr.take();
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let progress = Arc::new(std::sync::Mutex::new(None));
@@ -103,6 +153,7 @@ impl SegmentTranscoder for TokioSegmentTranscoder {
         }
 
         Ok(Box::new(TokioTranscodeChild {
+            publisher,
             child,
             exited,
             exit_code,
@@ -114,6 +165,7 @@ impl SegmentTranscoder for TokioSegmentTranscoder {
 
 /// A live handle over a spawned ffmpeg `tokio::process::Child`.
 struct TokioTranscodeChild {
+    publisher: Option<tokio::task::JoinHandle<()>>,
     child: Arc<Mutex<tokio::process::Child>>,
     exited: Arc<AtomicBool>,
     exit_code: Arc<Mutex<Option<i32>>>,
@@ -124,6 +176,15 @@ struct TokioTranscodeChild {
 #[async_trait]
 impl TranscodeChild for TokioTranscodeChild {
     fn has_exited(&self) -> bool {
+        // A restart may reuse the same paths. Drain all completions before
+        // reporting exit, including the last segment flushed during shutdown.
+        if self
+            .publisher
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            return false;
+        }
         // Non-blocking probe: try_lock avoids stalling the caller's poll loop
         // when `wait` holds the lock; try_wait reaps without blocking.
         if let Ok(mut child) = self.child.try_lock()
@@ -192,6 +253,13 @@ impl TranscodeChild for TokioTranscodeChild {
                 .kill()
                 .await
                 .map_err(|error| format!("failed to kill ffmpeg: {error}"))?;
+        }
+        while self
+            .publisher
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         self.exited.store(true, Ordering::SeqCst);
         Ok(())

@@ -201,6 +201,27 @@ impl<C: EncodingOptionsProvider> DynamicHlsPlaylistGenerator<C> {
         }
     }
 
+    /// Recover the playlist's indexed boundaries for an ffmpeg remux.
+    /// A synthetic equal-length playlist has no safe stream-copy cut points.
+    pub async fn remux_boundaries(
+        &self,
+        source: Uuid,
+        path: &str,
+        length_ms: i32,
+    ) -> Option<(i64, Vec<i64>)> {
+        let data = self.try_extract_keyframes(source, path).await?;
+        let first = *data.keyframe_ticks.first()?;
+        let lengths = compute_segments(&data, length_ms);
+        let starts = segment_start_ticks(&lengths);
+        // Regular GOPs already match the native HLS muxer on every restart.
+        // Keep its edit list and exact B-frame timestamps in that case.
+        let step = i64::from(length_ms) * TICKS_PER_MS;
+        if starts.windows(2).all(|pair| pair[1] - pair[0] == step) {
+            return None;
+        }
+        Some((first, starts))
+    }
+
     /// Mirrors the C# private `TryExtractKeyframes`: gated on the file extension
     /// being permitted (read live from the config accessor), then returns the
     /// first extractor that yields keyframes.

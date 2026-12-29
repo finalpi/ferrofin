@@ -395,6 +395,13 @@ provider keys are built in; operator keys are optional overrides.
 The tiered matrix with verification depth per area is
 **[`docs/FEATURES.md`](docs/FEATURES.md)**.
 
+## HLS remux alignment in this fork
+
+On FFmpeg 6 and later, eligible on-demand video copies use the playlist's indexed keyframes
+to keep HLS cuts aligned across seeks, resumes and audio changes. This covers irregular
+keyframes in Matroska with MPEG-TS output or fMP4 with AAC audio, and publishes each
+completed fragment atomically without requiring subtitle offsets or sidecar edits.
+
 ## Observability
 
 Ferrofin is built to be run under a modern monitoring stack, not tailed in a terminal.
