@@ -111,6 +111,6 @@ mod tests {
         assert!(RemuxCuts::from_playlist(0, &starts, -1, 0).is_none());
         assert!(RemuxCuts::from_playlist(0, &starts, 5, 0).is_none());
         let last = RemuxCuts::from_playlist(0, &starts, 4, starts[4]).unwrap();
-        assert!(last.times.is_empty());
+        assert_eq!(last.times, "");
     }
 }

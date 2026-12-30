@@ -7,16 +7,31 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   publish-draft:
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Publish latest draft release created by Release workflow
+      - name: Ensure v1.0.0 upgrade baseline exists in fork GHCR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          target="ghcr.io/${GITHUB_REPOSITORY,,}:v1.0.0"
+          upstream="ghcr.io/mangoleaf/ferrofin:v1.0.0"
+          if docker buildx imagetools inspect "$target" >/dev/null 2>&1; then
+            echo "Baseline image $target already exists."
+          else
+            echo "Mirroring $upstream -> $target so future upstream upgrade gates pass..."
+            docker buildx imagetools create -t "$target" "$upstream" || echo "::warning::Failed to mirror $upstream (will retry on next release)"
+          fi
+
+      - name: Publish draft release created by Release workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
@@ -25,10 +40,15 @@ jobs:
             echo "Not a final version tag ($tag); skipping."
             exit 0
           fi
-          is_draft=$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || echo "missing")
-          if [ "$is_draft" = "true" ]; then
-            gh release edit "$tag" --draft=false --latest
-            echo "Published draft release $tag"
+          # Query the releases API directly so draft releases are always found reliably.
+          rel_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" \
+            --jq ".[] | select(.draft == true and (.tag_name == \"${tag}\" or .name == \"Ferrofin ${tag}\")) | .id" \
+            | head -n 1 || true)
+          if [ -n "$rel_id" ]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${rel_id}" \
+              -F draft=false \
+              -f make_latest=true >/dev/null
+            echo "Published draft release ${tag} (id=${rel_id})"
           else
-            echo "Release $tag status: $is_draft; nothing to publish."
+            echo "No matching draft release found for ${tag}; skipping."
           fi
