@@ -64,7 +64,7 @@ jobs:
           fi
 
           # 2. If Release already exists as published, nothing to do.
-          if gh release view "$tag" >/dev/null 2>&1; then
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release ${tag} is already published; skipping."
             exit 0
           fi
@@ -91,7 +91,7 @@ jobs:
             exit 1
           fi
           echo "Publishing ${tag} with ${#files[@]} artifact file(s) from run ${RUN_ID}..."
-          gh release create "$tag" --verify-tag \
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Ferrofin ${tag}" \
             --generate-notes \
             --latest \
