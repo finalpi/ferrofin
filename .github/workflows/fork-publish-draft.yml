@@ -4,15 +4,24 @@ on:
   workflow_run:
     workflows: ["Release"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: Release workflow run ID to publish from
+        required: true
+      release_tag:
+        description: Release tag (e.g. v1.6.3)
+        required: true
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 jobs:
   publish-draft:
-    if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      actions: read
     steps:
       - name: Ensure v1.0.0 upgrade baseline exists in fork GHCR
         env:
@@ -29,10 +38,11 @@ jobs:
             docker buildx imagetools create -t "$target" "$upstream" || echo "::warning::Failed to mirror $upstream (will retry on next release)"
           fi
 
-      - name: Publish draft release created by Release workflow
+      - name: Publish draft release or assemble from verified Release artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_ID: ${{ inputs.release_run_id || github.event.workflow_run.id }}
+          HEAD_BRANCH: ${{ inputs.release_tag || github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           tag="${HEAD_BRANCH}"
@@ -40,7 +50,8 @@ jobs:
             echo "Not a final version tag ($tag); skipping."
             exit 0
           fi
-          # Query the releases API directly so draft releases are always found reliably.
+
+          # 1. If upstream github-release created a Draft release, publish it directly.
           rel_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" \
             --jq ".[] | select(.draft == true and (.tag_name == \"${tag}\" or .name == \"Ferrofin ${tag}\")) | .id" \
             | head -n 1 || true)
@@ -49,6 +60,39 @@ jobs:
               -F draft=false \
               -f make_latest=true >/dev/null
             echo "Published draft release ${tag} (id=${rel_id})"
-          else
-            echo "No matching draft release found for ${tag}; skipping."
+            exit 0
           fi
+
+          # 2. If Release already exists as published, nothing to do.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release ${tag} is already published; skipping."
+            exit 0
+          fi
+
+          # 3. Fallback when an experimental runner (e.g. macos-15-intel) is cancelled by GitHub,
+          #    causing upstream github-release to be skipped despite all supported targets succeeding.
+          jobs_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=50")
+          for req in \
+            "docker-image" \
+            "binaries (ubuntu-latest, x86_64-unknown-linux-gnu)" \
+            "binaries (ubuntu-latest, aarch64-unknown-linux-gnu, true)"; do
+            conc=$(printf '%s' "$jobs_json" | jq -r --arg n "$req" '.jobs[] | select(.name == $n) | .conclusion' | head -n 1)
+            if [ "$conc" != "success" ]; then
+              echo "Required job '${req}' conclusion is '${conc:-missing}', not success; refusing to publish ${tag}."
+              exit 1
+            fi
+          done
+
+          mkdir -p dist
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'ferrofin-*' --dir dist
+          mapfile -t files < <(find dist -type f | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No ferrofin-* binary artifacts found in run ${RUN_ID}."
+            exit 1
+          fi
+          echo "Publishing ${tag} with ${#files[@]} artifact file(s) from run ${RUN_ID}..."
+          gh release create "$tag" --verify-tag \
+            --title "Ferrofin ${tag}" \
+            --generate-notes \
+            --latest \
+            "${files[@]}"
